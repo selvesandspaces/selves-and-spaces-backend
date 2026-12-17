@@ -33,7 +33,7 @@ class FakeAdmin:
 
     def update_user_by_id(self, uid, attributes):
         self.updated.append((uid, attributes))
-        return SimpleNamespace(user=make_user("promoted@example.com", ["super_admin"], id=uid))
+        return SimpleNamespace(user=make_user("promoted@example.com", ["admin"], id=uid))
 
     def create_user(self, attributes):
         self.created.append(attributes)
@@ -50,12 +50,12 @@ def test_find_super_admin_returns_none_when_nobody_has_the_role():
 def test_find_super_admin_searches_every_page(monkeypatch):
     monkeypatch.setattr(service, "PER_PAGE", 2)
     users = [make_user(f"u{i}@example.com") for i in range(5)]
-    users.append(make_user("boss@example.com", ["super_admin"]))  # lands on page 3
+    users.append(make_user("boss@example.com", ["admin"]))  # lands on page 3
     assert find_super_admin(FakeAdmin(users)).email == "boss@example.com"
 
 
 def test_refuses_when_a_super_admin_already_exists():
-    admin = FakeAdmin([make_user("boss@example.com", ["super_admin"])])
+    admin = FakeAdmin([make_user("boss@example.com", ["admin"])])
     with pytest.raises(SuperAdminExistsError):
         ensure_single_super_admin(admin, "other@example.com", "pw")
     assert admin.created == [] and admin.updated == []
@@ -64,7 +64,7 @@ def test_refuses_when_a_super_admin_already_exists():
 def test_promotes_an_existing_account_without_needing_a_password():
     admin = FakeAdmin([make_user("me@example.com", id="abc")])
     ensure_single_super_admin(admin, "ME@example.com")  # email match is case-insensitive
-    assert admin.updated == [("abc", {"app_metadata": {"roles": ["super_admin"]}})]
+    assert admin.updated == [("abc", {"app_metadata": {"roles": ["admin"]}})]
     assert admin.created == []
 
 
@@ -76,7 +76,7 @@ def test_creates_a_confirmed_account_when_none_exists():
             "email": "new@example.com",
             "password": "s3cret-pass",
             "email_confirm": True,
-            "app_metadata": {"roles": ["super_admin"]},
+            "app_metadata": {"roles": ["admin"]},
         }
     ]
     assert user.email == "new@example.com"

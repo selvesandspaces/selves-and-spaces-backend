@@ -59,17 +59,17 @@ def test_customer_is_forbidden_from_admin_route(client, temp_user):
 
 def test_super_admin_role_grants_admin_access(client, temp_user):
     get_supabase().auth.admin.update_user_by_id(
-        temp_user["id"], {"app_metadata": {"roles": ["super_admin"]}}
+        temp_user["id"], {"app_metadata": {"roles": ["admin"]}}
     )
     # Roles are baked into the token at sign-in, so sign in again after the change.
     headers = sign_in(temp_user["email"])
-    assert client.get("/me", headers=headers).json()["roles"] == ["super_admin"]
+    assert client.get("/me", headers=headers).json()["roles"] == ["admin"]
     assert client.get("/admin/ping", headers=headers).status_code == 200
 
 
 def test_user_cannot_promote_themselves_via_user_metadata(client, temp_user):
     get_supabase().auth.admin.update_user_by_id(
-        temp_user["id"], {"user_metadata": {"roles": ["super_admin"]}}
+        temp_user["id"], {"user_metadata": {"roles": ["admin"]}}
     )
     headers = sign_in(temp_user["email"])
     assert client.get("/admin/ping", headers=headers).status_code == 403

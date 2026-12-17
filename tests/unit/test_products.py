@@ -103,9 +103,9 @@ class FakeDB:
         self.storage = SimpleNamespace(from_=lambda bucket: FakeBucket(self))
         self.auth = self  # get_claims lives here
         self.admin = self  # get_user_by_id lives here
-        self.caller = {"sub": ADMIN_ID, "app_metadata": {"roles": ["super_admin"]}}
+        self.caller = {"sub": ADMIN_ID, "app_metadata": {"roles": ["admin"]}}
         self.users = {
-            ADMIN_ID: SimpleNamespace(app_metadata={"roles": ["super_admin"]}, banned_until=None),
+            ADMIN_ID: SimpleNamespace(app_metadata={"roles": ["admin"]}, banned_until=None),
             CUSTOMER_ID: SimpleNamespace(app_metadata={}, banned_until=None),
         }
 

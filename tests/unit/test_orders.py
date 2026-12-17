@@ -97,7 +97,7 @@ class FakeDB:
         self.rpc_calls = []
         self.tokens = {}  # bearer token -> JWT claims, so each test client keeps its own identity
         self.users = {
-            ADMIN_ID: SimpleNamespace(app_metadata={"roles": ["super_admin"]}, banned_until=None),
+            ADMIN_ID: SimpleNamespace(app_metadata={"roles": ["admin"]}, banned_until=None),
             ALICE_ID: SimpleNamespace(app_metadata={}, banned_until=None, email_confirmed_at=NOW),
             BOB_ID: SimpleNamespace(app_metadata={}, banned_until=None, email_confirmed_at=NOW),
         }

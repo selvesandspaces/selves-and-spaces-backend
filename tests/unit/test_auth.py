@@ -124,8 +124,8 @@ def test_user_without_roles_defaults_to_customer(client, fake_supabase):
 
 
 def test_explicit_super_admin_role_is_read_from_app_metadata(client, fake_supabase):
-    fake_supabase(claims=claims(roles=["super_admin"]))
-    assert client.get("/me", headers=bearer()).json()["roles"] == ["super_admin"]
+    fake_supabase(claims=claims(roles=["admin"]))
+    assert client.get("/me", headers=bearer()).json()["roles"] == ["admin"]
 
 
 def test_unknown_roles_are_ignored(client, fake_supabase):
@@ -135,7 +135,7 @@ def test_unknown_roles_are_ignored(client, fake_supabase):
 
 def test_user_metadata_cannot_grant_roles(client, fake_supabase):
     # user_metadata is user-editable, so a role placed there must be ignored.
-    fake_supabase(claims=claims(user_metadata={"roles": ["super_admin"]}))
+    fake_supabase(claims=claims(user_metadata={"roles": ["admin"]}))
     assert client.get("/me", headers=bearer()).json()["roles"] == ["customer"]
 
 
@@ -148,7 +148,7 @@ def test_customer_cannot_access_admin_route(client, fake_supabase):
 
 
 def test_super_admin_can_access_admin_route(client, fake_supabase):
-    fake_supabase(claims=claims(roles=["super_admin"]))
+    fake_supabase(claims=claims(roles=["admin"]))
     r = client.get("/admin/ping", headers=bearer())
     assert r.status_code == 200
     assert r.json() == {"ok": True, "user": "user-123"}
@@ -170,15 +170,15 @@ def fresh_user(roles=None, banned_until=None):
 
 def test_role_revoked_after_token_issued_is_denied(client, fake_supabase):
     # Token still says super_admin, but Supabase says the role was removed.
-    fake_supabase(claims=claims(roles=["super_admin"]), fresh=fresh_user(roles=["customer"]))
+    fake_supabase(claims=claims(roles=["admin"]), fresh=fresh_user(roles=["customer"]))
     assert client.get("/admin/ping", headers=bearer()).status_code == 403
 
 
 def test_deactivated_user_is_locked_out_despite_valid_token(client, fake_supabase):
     until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     fake_supabase(
-        claims=claims(roles=["super_admin"]),
-        fresh=fresh_user(roles=["super_admin"], banned_until=until),
+        claims=claims(roles=["admin"]),
+        fresh=fresh_user(roles=["admin"], banned_until=until),
     )
     assert client.get("/admin/ping", headers=bearer()).status_code == 403
 
@@ -186,15 +186,15 @@ def test_deactivated_user_is_locked_out_despite_valid_token(client, fake_supabas
 def test_expired_ban_does_not_lock_user_out(client, fake_supabase):
     until = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     fake_supabase(
-        claims=claims(roles=["super_admin"]),
-        fresh=fresh_user(roles=["super_admin"], banned_until=until),
+        claims=claims(roles=["admin"]),
+        fresh=fresh_user(roles=["admin"], banned_until=until),
     )
     assert client.get("/admin/ping", headers=bearer()).status_code == 200
 
 
 def test_deleted_account_with_valid_token_gets_401(client, fake_supabase):
     fake_supabase(
-        claims=claims(roles=["super_admin"]),
+        claims=claims(roles=["admin"]),
         admin_error=AuthApiError("User not found", 404, "user_not_found"),
     )
     assert client.get("/admin/ping", headers=bearer()).status_code == 401
@@ -206,7 +206,7 @@ def test_deleted_account_with_valid_token_gets_401(client, fake_supabase):
 def test_upstream_auth_failure_is_not_relayed_to_client(client, fake_supabase):
     # e.g. a rotated secret key: Supabase answers 401, which must not look like a bad user token.
     fake_supabase(
-        claims=claims(roles=["super_admin"]),
+        claims=claims(roles=["admin"]),
         admin_error=AuthApiError("Invalid API key sb_secret_xyz", 401, "bad_jwt"),
     )
     r = client.get("/admin/ping", headers=bearer())

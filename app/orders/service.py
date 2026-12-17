@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from postgrest.exceptions import APIError as PostgrestError
 

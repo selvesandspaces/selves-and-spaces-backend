@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     supabase_publishable_key: str | None = Field(default=None, repr=False)
     environment: str = "development"
 
+    # Working hours and displayed times use this zone; everything is stored in UTC.
+    business_timezone: str = "Asia/Kolkata"
+
     # DEBUG, INFO, WARNING, ERROR or CRITICAL. LOG_DIR="" disables the log files (console only).
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_dir: str = "logs"
@@ -36,6 +39,10 @@ class Settings(BaseSettings):
     razorpay_key_secret: str | None = Field(default=None, repr=False)
     razorpay_webhook_secret: str | None = Field(default=None, repr=False)
 
+    # Business name on invoices, and invoice defaults.
+    business_name: str = "Selves and Spaces"
+    invoice_due_days: int = Field(default=14, ge=0, le=365)
+
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
@@ -44,6 +51,16 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
         return origins or ([] if self.is_production else DEV_CORS_ORIGINS)
+
+    @model_validator(mode="after")
+    def check_timezone(self) -> Self:
+        from zoneinfo import ZoneInfo
+
+        try:
+            ZoneInfo(self.business_timezone)
+        except Exception:
+            raise ValueError(f"BUSINESS_TIMEZONE is not a valid IANA timezone: {self.business_timezone}") from None
+        return self
 
     @model_validator(mode="after")
     def check_cors(self) -> Self:
@@ -58,8 +75,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def check_razorpay(self) -> Self:
         if self.razorpay_mode == "dummy":
-            if self.is_production:
-                raise ValueError("RAZORPAY_MODE=dummy is not allowed when ENVIRONMENT=production")
+            # The dummy gateway's webhook secret is public, so it only runs where ENVIRONMENT says so explicitly.
+            if self.environment.lower() not in ("development", "test"):
+                raise ValueError("RAZORPAY_MODE=dummy is only allowed when ENVIRONMENT is development or test")
             return self
         missing = [
             name

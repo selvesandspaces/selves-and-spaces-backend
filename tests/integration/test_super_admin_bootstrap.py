@@ -40,7 +40,7 @@ def test_only_one_super_admin_can_exist(admin, temp_users):
     first, second = new_user(admin, temp_users), new_user(admin, temp_users)
 
     promoted = ensure_single_super_admin(admin, first.email)
-    assert promoted.app_metadata["roles"] == ["super_admin"]
+    assert promoted.app_metadata["roles"] == ["admin"]
     assert find_super_admin(admin).id == first.id
 
     with pytest.raises(SuperAdminExistsError):

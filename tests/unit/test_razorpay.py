@@ -115,9 +115,11 @@ def test_dummy_is_the_default_and_needs_no_keys():
     assert Settings(**BASE).razorpay_mode == "dummy"
 
 
-def test_dummy_mode_is_refused_in_production():
-    with pytest.raises(ValidationError, match="not allowed when ENVIRONMENT=production"):
-        Settings(**BASE, environment="production", cors_origins="https://shop.example.com")
+@pytest.mark.parametrize("environment", ["production", "staging", "demo"])
+def test_dummy_mode_is_only_allowed_in_development_or_test(environment):
+    with pytest.raises(ValidationError, match="only allowed when ENVIRONMENT is development or test"):
+        Settings(**BASE, environment=environment, cors_origins="https://shop.example.com")
+    assert Settings(**BASE, environment="test").razorpay_mode == "dummy"
 
 
 def test_real_modes_require_all_three_secrets():

@@ -10,6 +10,7 @@ HMAC-SHA256s that only someone holding the Razorpay secret could produce, and we
 
 import hashlib
 import hmac
+import logging
 import uuid
 from functools import lru_cache
 
@@ -18,6 +19,8 @@ import requests
 from razorpay.errors import SignatureVerificationError
 
 from app.config import get_settings
+
+logger = logging.getLogger("audit")
 
 REQUEST_TIMEOUT = 10.0  # seconds; the SDK sets none of its own
 CURRENCY = "INR"
@@ -79,7 +82,9 @@ class RazorpayGateway(Gateway):
             order = self._client.order.create(data={"amount": amount_paise, "currency": CURRENCY, "receipt": receipt})
             return order["id"]
         except (razorpay.errors.BadRequestError, razorpay.errors.GatewayError, razorpay.errors.ServerError,
-                requests.RequestException, KeyError, TypeError, ValueError):
+                requests.RequestException, KeyError, TypeError, ValueError) as e:
+            # Type and message only (never the request body or keys), so a failing link can be diagnosed.
+            logger.error("razorpay.order_failed %s: %s", type(e).__name__, str(e)[:300])
             # Don't chain the original: the errors can echo request details.
             raise GatewayError("Could not create the Razorpay order") from None
 

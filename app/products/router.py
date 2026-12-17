@@ -16,7 +16,7 @@ logger = logging.getLogger("audit")
 router = APIRouter(prefix="/products", tags=["products"])
 
 # Writes are super-admin only; reads are public (no auth dependency at all).
-SuperAdmin = Annotated[CurrentUser, Depends(require_roles(Role.SUPER_ADMIN))]
+SuperAdmin = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN))]
 
 
 def _out(row: dict) -> ProductOut:

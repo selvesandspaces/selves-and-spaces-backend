@@ -62,10 +62,10 @@ class FakeAuth:
 
 @pytest.fixture
 def setup(monkeypatch):
-    def build(caller_id=ADMIN_ID, caller_roles=("super_admin",)):
+    def build(caller_id=ADMIN_ID, caller_roles=("admin",)):
         admin = FakeAdmin(
             [
-                make_user(ADMIN_ID, "boss@example.com", ["super_admin"]),
+                make_user(ADMIN_ID, "boss@example.com", ["admin"]),
                 make_user(CUSTOMER_ID, "cust@example.com"),
                 make_user(str(uuid4()), "cust2@example.com", ["customer"]),
             ]
@@ -105,7 +105,7 @@ def test_list_users_returns_everyone_with_effective_roles(setup):
     r = client.get("/users")
     assert r.status_code == 200
     by_email = {u["email"]: u for u in r.json()}
-    assert by_email["boss@example.com"]["roles"] == ["super_admin"]
+    assert by_email["boss@example.com"]["roles"] == ["admin"]
     assert by_email["cust@example.com"]["roles"] == ["customer"]  # no explicit role -> customer
     assert by_email["cust@example.com"]["deactivated"] is False
 
@@ -225,7 +225,7 @@ def test_customer_updates_own_profile_and_keeps_other_metadata(me):
 
 def test_roles_cannot_be_changed_through_profile_update(me):
     client, admin = me()
-    r = client.patch("/users/me", json={"name": "Asha", "app_metadata": {"roles": ["super_admin"]}})
+    r = client.patch("/users/me", json={"name": "Asha", "app_metadata": {"roles": ["admin"]}})
     assert r.status_code == 422
     assert admin.updates == []
 
@@ -287,15 +287,35 @@ def test_weak_or_same_password_is_rejected(setup, password_env):
     assert client.post("/users/me/password", json={"current_password": "same-password", "new_password": "same-password"}).status_code == 400
 
 
+@pytest.mark.parametrize("role", ["coordinator", "consultant", "specialist", "fellow"])
+def test_every_staff_role_can_change_its_own_password(setup, password_env, monkeypatch, role):
+    client, admin = setup(caller_id=ADMIN_ID, caller_roles=(role,))
+    admin.users[ADMIN_ID].app_metadata["roles"] = [role]  # the account itself holds the role
+    monkeypatch.setattr("app.users.router.new_publishable_client", lambda: FakePublishable(ok=True))
+    r = client.post("/users/me/password", json={"current_password": "old-password", "new_password": "new-password-1"})
+    assert r.status_code == 204
+    assert admin.updates[-1] == (ADMIN_ID, {"password": "new-password-1"})
+
+
 def test_customer_cannot_change_password_here(setup, password_env):
     client, _ = setup(caller_id=CUSTOMER_ID, caller_roles=())
     r = client.post("/users/me/password", json={"current_password": "x", "new_password": "new-password-1"})
     assert r.status_code == 403
 
 
-def test_super_admin_can_change_email_even_when_confirmation_required(setup, password_env):
+def test_super_admin_can_change_email_with_the_current_password(setup, password_env, monkeypatch):
     client, admin = setup()
-    r = client.patch("/users/me", json={"email": "new@example.com"})
+    monkeypatch.setattr("app.users.router.new_publishable_client", lambda: FakePublishable(ok=True))
+    r = client.patch("/users/me", json={"email": "new@example.com", "current_password": "old-password"})
     assert r.status_code == 200
     assert admin.updates[-1][1]["email"] == "new@example.com"
     assert admin.updates[-1][1]["email_confirm"] is True
+    assert "current_password" not in str(admin.updates[-1][1])
+
+
+def test_super_admin_email_change_needs_the_right_password(setup, password_env, monkeypatch):
+    client, admin = setup()
+    assert client.patch("/users/me", json={"email": "new@example.com"}).status_code == 400
+    monkeypatch.setattr("app.users.router.new_publishable_client", lambda: FakePublishable(ok=False))
+    assert client.patch("/users/me", json={"email": "new@example.com", "current_password": "wrong"}).status_code == 400
+    assert not any("email" in u[1] for u in admin.updates)

@@ -7,7 +7,9 @@ dependencies = [
     "fastapi[standard]>=0.143.0",
     "pydantic-settings>=2.15.0",
     "razorpay>=2.0.1",
+    "reportlab>=5.1.0",
     "supabase>=2.32.0",
+    "tzdata>=2026.6",
 ]
 
 [dependency-groups]

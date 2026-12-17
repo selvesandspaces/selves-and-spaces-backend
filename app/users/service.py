@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from supabase_auth.types import User
 
-from app.auth.roles import Role, roles_from_app_metadata
+from app.auth.roles import CLINICIAN_ROLES, Role, roles_from_app_metadata
 
 PER_PAGE = 50
 
@@ -56,7 +56,7 @@ def iter_users(admin) -> Iterator[User]:
 
 
 def find_super_admin(admin) -> User | None:
-    return next((u for u in iter_users(admin) if Role.SUPER_ADMIN in user_roles(u)), None)
+    return next((u for u in iter_users(admin) if Role.ADMIN in user_roles(u)), None)
 
 
 def find_user_by_email(admin, email: str) -> User | None:
@@ -74,7 +74,7 @@ def ensure_single_super_admin(admin, email: str, password: str | None = None) ->
     if existing:
         raise SuperAdminExistsError(existing)
 
-    app_metadata = {"roles": [Role.SUPER_ADMIN.value]}
+    app_metadata = {"roles": [Role.ADMIN.value]}
     user = find_user_by_email(admin, email)
     if user:
         return admin.update_user_by_id(user.id, {"app_metadata": app_metadata}).user
@@ -95,14 +95,71 @@ class WrongPasswordError(Exception):
     pass
 
 
-def change_password(admin, publishable_client, user_id: str, email: str, current: str, new: str) -> None:
-    """Verify `current` by signing in with the public key, then set `new` through the admin API."""
+def verify_password(publishable_client, email: str, password: str) -> None:
+    """Check `password` by signing in with the public key. Raises WrongPasswordError if it is wrong."""
     from supabase_auth.errors import AuthApiError
 
     try:
-        publishable_client.auth.sign_in_with_password({"email": email, "password": current})
+        publishable_client.auth.sign_in_with_password({"email": email, "password": password})
     except AuthApiError as e:
         if e.status in (400, 401, 422):
             raise WrongPasswordError from e
         raise
+
+
+def change_password(admin, publishable_client, user_id: str, email: str, current: str, new: str) -> None:
+    """Verify `current` by signing in with the public key, then set `new` through the admin API."""
+    verify_password(publishable_client, email, current)
     admin.update_user_by_id(user_id, {"password": new})
+
+
+class SuperAdminTargetError(Exception):
+    pass
+
+
+class AlreadyStaffError(Exception):
+    pass
+
+
+class DeactivatedUserError(Exception):
+    pass
+
+
+def invitation_status(user: User) -> str | None:
+    """None for users who were never invited; otherwise pending until they accept."""
+    if not getattr(user, "invited_at", None):
+        return None
+    accepted = getattr(user, "confirmed_at", None) or getattr(user, "email_confirmed_at", None)
+    return "accepted" if accepted else "pending"
+
+
+def invite_or_promote_staff(
+    admin, email: str, role: Role, name: str | None = None, phone: str | None = None
+) -> tuple[User, bool]:
+    """Give `email` a staff role. Returns (user, promoted).
+
+    New email: send Supabase's standard invite, then grant the role (only the secret key can).
+    Existing customer: no email (they already have a login); just upgrade the role. Buying is not
+    role-gated, so staff keep the ability to purchase.
+    """
+    existing = find_user_by_email(admin, email)
+    if existing is None:
+        data = {k: v for k, v in {"name": name, "phone": phone}.items() if v}
+        user = admin.invite_user_by_email(email, {"data": data}).user
+        return admin.update_user_by_id(user.id, {"app_metadata": {"roles": [role.value]}}).user, False
+
+    roles = set(user_roles(existing))
+    if Role.ADMIN in roles:
+        raise SuperAdminTargetError(email)
+    if roles & {Role.COORDINATOR, *CLINICIAN_ROLES}:
+        raise AlreadyStaffError(email)
+    if is_banned(existing):
+        raise DeactivatedUserError(email)
+
+    attributes: dict = {"app_metadata": {**(existing.app_metadata or {}), "roles": [role.value]}}
+    # Fill gaps in their profile, but never overwrite what they set themselves.
+    meta = dict(existing.user_metadata or {})
+    filled = {k: v for k, v in {"name": name, "phone": phone}.items() if v and not meta.get(k)}
+    if filled:
+        attributes["user_metadata"] = {**meta, **filled}
+    return admin.update_user_by_id(existing.id, attributes).user, True

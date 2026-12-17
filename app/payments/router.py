@@ -19,7 +19,7 @@ PAID_EVENTS = {"payment.captured", "order.paid"}
 FAILED_EVENT = "payment.failed"
 
 
-def process_webhook(db, gateway: Gateway, body: bytes, signature: str) -> str:
+def process_webhook(db, gateway: Gateway, body: bytes, signature: str, event_id: str | None = None) -> str:
     """Handle one Razorpay webhook delivery. Returns a short outcome label.
 
     Raises HTTPException(400) for a bad signature. Every other outcome is a 2xx so Razorpay stops
@@ -83,7 +83,8 @@ async def razorpay_webhook(request: Request, gateway: Annotated[Gateway, Depends
     close the tab before the browser's verify call. No bearer token: the signature is the auth."""
     body = await request.body()
     signature = request.headers.get("x-razorpay-signature", "")
-    outcome = await run_in_threadpool(process_webhook, get_supabase(), gateway, body, signature)
+    event_id = request.headers.get("x-razorpay-event-id")
+    outcome = await run_in_threadpool(process_webhook, get_supabase(), gateway, body, signature, event_id)
     return {"status": outcome}
 
 

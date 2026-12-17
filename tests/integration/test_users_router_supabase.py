@@ -58,7 +58,7 @@ def users(admin):
         created.append(user.id)
         return user
 
-    yield SimpleNamespace(boss=make(["super_admin"]), customer=make())
+    yield SimpleNamespace(boss=make(["admin"]), customer=make())
     for uid in created:
         admin.delete_user(uid)
 
@@ -71,7 +71,7 @@ def client():
 def test_super_admin_can_list_and_filter_users(client, users):
     h = headers_for(users.boss.email)
     everyone = {u["id"]: u for u in client.get("/users", headers=h, params={"per_page": 100}).json()}
-    assert everyone[users.boss.id]["roles"] == ["super_admin"]
+    assert everyone[users.boss.id]["roles"] == ["admin"]
     assert everyone[users.customer.id]["roles"] == ["customer"]
 
     customers = client.get("/users", headers=h, params={"role": "customer", "per_page": 100}).json()

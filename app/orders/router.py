@@ -26,7 +26,7 @@ logger = logging.getLogger("audit")
 # Reading your own orders needs a valid token. Paying needs more: see get_active_customer.
 Viewer = Annotated[CurrentUser, Depends(get_current_user)]
 Payer = Annotated[CurrentUser, Depends(get_active_customer)]
-SuperAdmin = Annotated[CurrentUser, Depends(require_roles(Role.SUPER_ADMIN))]
+SuperAdmin = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN))]
 PaymentGateway = Annotated[Gateway, Depends(get_gateway)]
 
 Limit = Annotated[int, Query(ge=1, le=100)]
