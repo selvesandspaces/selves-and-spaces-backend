@@ -1,11 +1,25 @@
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
+import logging
+
+from supabase_auth.errors import AuthApiError
 from supabase_auth.types import User
 
 from app.auth.roles import CLINICIAN_ROLES, Role, roles_from_app_metadata
 
+logger = logging.getLogger("audit")
+
 PER_PAGE = 50
+RATE_LIMIT_CODES = {"over_email_send_rate_limit", "over_request_rate_limit"}
+
+
+def is_rate_limited(e: AuthApiError) -> bool:
+    return e.status == 429 or e.code in RATE_LIMIT_CODES
+
+
+class InviteRateLimitedError(Exception):
+    """Supabase refused to send another email for now (its built-in email service allows only a few per hour)."""
 
 
 class SuperAdminExistsError(Exception):
@@ -145,8 +159,18 @@ def invite_or_promote_staff(
     existing = find_user_by_email(admin, email)
     if existing is None:
         data = {k: v for k, v in {"name": name, "phone": phone}.items() if v}
-        user = admin.invite_user_by_email(email, {"data": data}).user
-        return admin.update_user_by_id(user.id, {"app_metadata": {"roles": [role.value]}}).user, False
+        try:
+            user = admin.invite_user_by_email(email, {"data": data}).user
+        except AuthApiError as e:
+            if is_rate_limited(e):
+                raise InviteRateLimitedError(email) from e
+            raise
+        try:
+            return admin.update_user_by_id(user.id, {"app_metadata": {"roles": [role.value]}}).user, False
+        except AuthApiError:
+            # The account exists without its role: inviting the same email again promotes it (no email is sent).
+            logger.error("user.invite_role_grant_failed target=%s role=%s", user.id, role.value)
+            raise
 
     roles = set(user_roles(existing))
     if Role.ADMIN in roles:

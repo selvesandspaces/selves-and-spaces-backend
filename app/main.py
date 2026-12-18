@@ -78,6 +78,8 @@ def supabase_auth_error(_: Request, exc: AuthApiError) -> JSONResponse:
     if exc.status == 404:
         return JSONResponse({"detail": "Not found"}, status_code=404)
     logger.error("Supabase auth error: status=%s code=%s", exc.status, exc.code)
+    if exc.status == 429:
+        return JSONResponse({"detail": "Too many requests to the authentication service, try again later"}, status_code=429)
     return JSONResponse({"detail": "Upstream authentication service error"}, status_code=502)
 
 

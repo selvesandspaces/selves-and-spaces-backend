@@ -23,6 +23,7 @@ AnyStaff = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN, Role.COORDIN
 Customer = Annotated[CurrentUser, Depends(get_active_customer)]
 
 # Supabase has no "disable user" flag; a very long ban is the documented way.
+RATE_LIMIT_MESSAGE = "Email sending limit reached. Wait about an hour, or configure SMTP in Supabase."
 DEACTIVATE_FOR = "876000h"  # ~100 years
 
 
@@ -107,6 +108,8 @@ def invite_user(data: StaffInvite, current: SuperAdmin, response: Response) -> U
         raise HTTPException(status.HTTP_409_CONFLICT, "That account is the super admin") from None
     except service.AlreadyStaffError:
         raise HTTPException(status.HTTP_409_CONFLICT, "That user is already staff; change their role with PATCH /users/{id}/role") from None
+    except service.InviteRateLimitedError:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, RATE_LIMIT_MESSAGE) from None
     except service.DeactivatedUserError:
         raise HTTPException(status.HTTP_409_CONFLICT, "That account is deactivated; activate it first") from None
     if promoted:

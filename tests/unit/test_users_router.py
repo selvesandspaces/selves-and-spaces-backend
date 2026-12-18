@@ -51,6 +51,27 @@ class FakeAdmin:
         return SimpleNamespace(user=user)
 
 
+def invite_fails_with(admin, error):
+    def invite(email, options=None):
+        raise error
+
+    admin.invite_user_by_email = invite
+
+
+def test_invite_hitting_the_email_rate_limit_is_429_with_a_clear_message(setup):
+    client, admin = setup()
+    invite_fails_with(admin, AuthApiError("email rate limit exceeded", 429, "over_email_send_rate_limit"))
+    r = client.post("/users/invite", json={"email": "new@example.com", "role": "fellow"})
+    assert r.status_code == 429 and "SMTP" in r.json()["detail"]
+    assert admin.updates == []
+
+
+def test_other_invite_failures_stay_a_502(setup):
+    client, admin = setup()
+    invite_fails_with(admin, AuthApiError("boom", 500, "unexpected_failure"))
+    assert client.post("/users/invite", json={"email": "new@example.com", "role": "fellow"}).status_code == 502
+
+
 class FakeAuth:
     def __init__(self, admin, caller):
         self.admin = admin
