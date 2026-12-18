@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from app.auth.roles import STAFF_ROLES, Role
 from app.crm.service import NotFoundError
-from app.users.service import effective_roles, is_banned, iter_users
+from app.users.service import cached_users, effective_roles, is_banned
 
 ROLES = {r.value for r in (Role.ADMIN, *STAFF_ROLES)}
 
@@ -40,7 +40,7 @@ def _build(user, profile: dict | None, metrics: dict) -> dict:
 
 
 def list_staff(db, auth_admin, limit: int, offset: int, role: str | None) -> list[dict]:
-    staff = [u for u in iter_users(auth_admin) if _staff_role(u) and (role is None or _staff_role(u) == role)]
+    staff = [u for u in cached_users(auth_admin) if _staff_role(u) and (role is None or _staff_role(u) == role)]
     page = staff[offset : offset + limit]
     ids = [u.id for u in page]
     profiles, metrics = _profiles(db, ids), _metrics(db, ids)

@@ -54,3 +54,33 @@ def test_a_dropped_upstream_connection_is_a_503_not_a_500():
 
     r = TestClient(app, raise_server_exceptions=False).get("/_boom")
     assert r.status_code == 503 and r.json() == {"detail": "Upstream service unavailable, retry"}
+
+
+def test_every_response_reports_server_timing():
+    from app.main import app
+
+    r = TestClient(app).get("/healthz")
+    assert r.status_code == 200 and r.headers["Server-Timing"].startswith("total;dur=")
+
+
+def test_big_responses_are_gzipped():
+    from app.main import app
+
+    @app.get("/_big", include_in_schema=False)
+    def big():
+        return ["x" * 50] * 200
+
+    r = TestClient(app).get("/_big", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and len(r.json()) == 200
+
+
+def test_outbound_calls_are_tallied_per_request(monkeypatch):
+    client, _ = transport_with(monkeypatch, failures=0)
+    stats = {"calls": 0, "seconds": 0.0}
+    token = supabase_client.CALL_STATS.set(stats)
+    try:
+        client.get("https://x.test/a")
+        client.get("https://x.test/b")
+    finally:
+        supabase_client.CALL_STATS.reset(token)
+    assert stats["calls"] == 2 and stats["seconds"] >= 0

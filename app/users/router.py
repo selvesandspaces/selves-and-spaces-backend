@@ -60,6 +60,7 @@ def update_me(data: UserUpdate, user: Customer) -> UserOut:
         if is_super:
             attributes["email_confirm"] = True
     updated = admin.update_user_by_id(user.id, attributes).user
+    service.invalidate_users()
     logger.info("user.update actor=%s fields=%s", user.id, ",".join(sorted(changes)))
     if "email" in changes:
         audit.record(db, user, "user.email_change", "user", user.id)
@@ -112,6 +113,7 @@ def invite_user(data: StaffInvite, current: SuperAdmin, response: Response) -> U
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, RATE_LIMIT_MESSAGE) from None
     except service.DeactivatedUserError:
         raise HTTPException(status.HTTP_409_CONFLICT, "That account is deactivated; activate it first") from None
+    service.invalidate_users()
     if promoted:
         response.status_code = status.HTTP_200_OK
     logger.info("user.invite actor=%s target=%s role=%s promoted=%s", current.id, user.id, data.role, promoted)
@@ -132,6 +134,7 @@ def change_role(user_id: UUID, data: RoleChange, current: SuperAdmin) -> UserOut
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only staff roles can be changed")
     # Merge, so anything else kept in app_metadata survives the role change.
     updated = admin.update_user_by_id(target.id, {"app_metadata": {**(target.app_metadata or {}), "roles": [data.role]}}).user
+    service.invalidate_users()
     logger.info("user.role_change actor=%s target=%s role=%s", current.id, target.id, data.role)
     audit.record(db, current, "user.role_change", "user", target.id, old=roles, new=data.role)
     return UserOut.from_supabase(updated)
@@ -150,6 +153,7 @@ def deactivate_user(user_id: UUID, current: SuperAdmin) -> UserOut:
     if target.id == current.id or Role.ADMIN in service.user_roles(target):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The super admin cannot be deactivated")
     updated = admin.update_user_by_id(target.id, {"ban_duration": DEACTIVATE_FOR}).user
+    service.invalidate_users()
     logger.info("user.deactivate actor=%s target=%s", current.id, target.id)
     audit.record(get_supabase(), current, "user.deactivate", "user", target.id)
     return UserOut.from_supabase(updated)
@@ -159,6 +163,7 @@ def deactivate_user(user_id: UUID, current: SuperAdmin) -> UserOut:
 def activate_user(user_id: UUID, current: SuperAdmin) -> UserOut:
     admin = get_supabase().auth.admin
     updated = admin.update_user_by_id(str(user_id), {"ban_duration": "none"}).user
+    service.invalidate_users()
     logger.info("user.activate actor=%s target=%s", current.id, user_id)
     audit.record(get_supabase(), current, "user.activate", "user", str(user_id))
     return UserOut.from_supabase(updated)

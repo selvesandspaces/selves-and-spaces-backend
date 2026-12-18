@@ -9,8 +9,10 @@ from pydantic import AwareDatetime
 
 from app.audit import service as audit
 from app.auth.deps import CurrentUser, require_roles
+from app.concurrency import run_parallel
 from app.auth.roles import CLINICIAN_ROLES, Role
 from app.config import get_settings
+from app.billing import service as billing
 from app.cases import service as cases
 from app.crm import service as crm
 from app.therapy import service as therapy
@@ -20,7 +22,7 @@ from app.scheduling.schemas import (
     BlockCreate, BlockListOut, BlockOut, Interval, NextFree, TherapistAvailabilityOut,
 )
 from app.supabase_client import get_supabase
-from app.users.service import effective_roles, is_banned, iter_users
+from app.users.service import cached_users, effective_roles, is_banned
 
 logger = logging.getLogger("audit")
 
@@ -238,16 +240,29 @@ def next_free(
     tz = _tz()
     today = datetime.now(tz).date()
     allowed = crm.allowed_roles(step)
-    out = []
-    for u in iter_users(db.auth.admin):
-        if not allowed & set(effective_roles(u)) or is_banned(u):
-            continue
+    candidates = [u for u in cached_users(db.auth.admin) if allowed & set(effective_roles(u)) and not is_banned(u)]
+
+    def next_free(u):
         slots = service.free_slots(db, u.id, today, today + timedelta(days=13), minutes, minutes, tz, None, buffer_minutes)
-        out.append(NextFree(therapist_id=u.id, next_free_slot=slots[0]["start_at"] if slots else None))
-    return out
+        return NextFree(therapist_id=u.id, next_free_slot=slots[0]["start_at"] if slots else None)
+
+    return list(run_parallel(*[(lambda u=u: next_free(u)) for u in candidates])) if candidates else []
 
 
 # --- appointments ------------------------------------------------------------------------------
+
+
+def _check_service(db, data: AppointmentCreate) -> None:
+    """A booking is as long as it likes (up to 8 hours) but never shorter than the service it is for."""
+    try:
+        svc = billing.get_service(db, str(data.service_id))
+    except crm.NotFoundError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "service_id does not exist") from None
+    if svc["status"] != "active" or svc["category"] != data.appointment_type:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"service_id must be an active {data.appointment_type} service")
+    minutes = svc.get("duration_minutes")
+    if minutes and (data.end_at - data.start_at).total_seconds() < minutes * 60:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{svc['name']} takes at least {minutes} minutes")
 
 
 @appointments_router.post("", status_code=status.HTTP_201_CREATED)
@@ -265,6 +280,8 @@ def create_appointment(data: AppointmentCreate, current: AnyStaff) -> Appointmen
         case = None
     if not case or case["contact_id"] != str(data.contact_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "case_id does not belong to this client")
+    if data.service_id:
+        _check_service(db, data)
     requested = data.therapist_id or (UUID(case["therapist_id"]) if _is_ops(current) and case.get("therapist_id") else None)
     therapist_id = _resolve_therapist(db, current, requested, kind=data.appointment_type)
     handler_is_admin = crm.is_admin_user(db.auth.admin, therapist_id)  # the admin may take any step without an assignment

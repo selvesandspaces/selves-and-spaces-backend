@@ -65,9 +65,22 @@ def _therapist_only(user: CurrentUser) -> bool:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def open_case(data: CaseCreate, current: OpsStaff) -> CaseOut:
+def open_case(data: CaseCreate, current: AnyStaff) -> CaseOut:
+    """The coordinator and admin triage leads and open cases. A clinician can also open a case, but only a new
+    journey for a client already assigned to them: never from a lead, and a consultation only if they are a
+    consultant (specialists and fellows open therapy cases only). They become the case's therapist (assessments pick a handler per booking instead)."""
     db = get_supabase()
     therapist_id = str(data.therapist_id) if data.therapist_id else None
+    if _therapist_only(current):
+        if data.lead_id is not None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Leads are triaged by the coordinator")
+        if data.pathway != "therapy" and Role.CONSULTANT not in current.roles:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only the admin or a consultant can open a {data.pathway} case")
+        if not crm.is_assigned(db, current.id, str(data.contact_id)):
+            raise _not_found()
+        if data.therapist_id is not None and therapist_id != current.id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only open a case for yourself")
+        therapist_id = current.id if data.pathway != "assessment" else None
     _check_therapist(db, therapist_id, "consultation" if data.pathway == "consultation" else "therapy")
     try:
         case = service.open_case(db, data.model_dump(mode="json", exclude_none=True, exclude={"therapist_id"}), current.id)

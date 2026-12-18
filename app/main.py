@@ -1,9 +1,11 @@
 import logging
+import time
 from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from postgrest.exceptions import APIError as PostgrestError
 from supabase_auth.errors import AuthApiError
@@ -23,7 +25,7 @@ from app.dashboard.router import router as dashboard_router
 from app.reports.router import router as admin_reports_router
 from app.staff.router import router as staff_router
 from app.logging_config import setup_logging
-from app.supabase_client import get_supabase
+from app.supabase_client import CALL_STATS, get_supabase
 from app.orders.router import admin_router as admin_orders_router
 from app.orders.router import checkout_router
 from app.orders.router import router as orders_router
@@ -51,6 +53,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)  # big lists shrink several-fold; level 4 keeps CPU low on a small instance
 app.include_router(users_router)
 app.include_router(products_router)
 app.include_router(checkout_router)
@@ -96,9 +99,23 @@ def database_error(_: Request, exc: PostgrestError) -> JSONResponse:
     return JSONResponse({"detail": "Database error"}, status_code=502)
 
 
+perf_logger = logging.getLogger("perf")
+SLOW_REQUEST_SECONDS = 1.0
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    stats = {"calls": 0, "seconds": 0.0}
+    CALL_STATS.set(stats)
+    started = time.perf_counter()
     response = await call_next(request)
+    total = time.perf_counter() - started
+    # Server-Timing shows in the browser's network tab: how long the request took and how much of it was Supabase round trips.
+    response.headers["Server-Timing"] = f'total;dur={total * 1000:.0f}, db;dur={stats["seconds"] * 1000:.0f};desc="{stats["calls"]} calls"'
+    if stats["calls"] or total >= SLOW_REQUEST_SECONDS:
+        (perf_logger.warning if total >= SLOW_REQUEST_SECONDS else perf_logger.info)(
+            "%s %s -> %s %.0fms (supabase: %d calls, %.0fms)", request.method, request.url.path, response.status_code,
+            total * 1000, stats["calls"], stats["seconds"] * 1000)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")

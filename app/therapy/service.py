@@ -251,6 +251,23 @@ def complete_for_appointment(db, appt: dict) -> bool:
     return True
 
 
+SESSION_DONE = ("completed", "cancelled", "no_show")
+
+
+def _check_session_order(db, row: dict) -> None:
+    """The sessions of one case are worked through in order: a session can start or be completed only once every
+    earlier one (by start time) is completed, cancelled or missed."""
+    if not row.get("case_id"):
+        return
+    siblings = db.table("therapy_sessions").select("id, start_at, status").eq("case_id", row["case_id"]).execute().data
+    ordered = sorted(siblings, key=lambda r: datetime.fromisoformat(str(r["start_at"])))
+    for number, other in enumerate(ordered, start=1):
+        if other["id"] == row["id"]:
+            return
+        if other["status"] not in SESSION_DONE:
+            raise InvalidTransitionError(f"complete session {number} first")
+
+
 def update_record(db, kind: str, row: dict, changes: dict) -> dict:
     changes = {k: _iso(v) for k, v in changes.items()}
     if "recommended_next" in changes:
@@ -268,6 +285,8 @@ def update_record(db, kind: str, row: dict, changes: dict) -> dict:
         table = SESSION_TRANSITIONS if kind == "session" else RECORD_TRANSITIONS
         if new_status not in table.get(row["status"], set()):
             raise InvalidTransitionError(f"{row['status']} -> {new_status}")
+        if kind == "session" and new_status in ("in_progress", "completed"):
+            _check_session_order(db, row)
         if kind == "session" and new_status == "completed" and not current_notes(db, row["id"]):
             raise InvalidTransitionError(NOTE_REQUIRED)
     elif new_status:

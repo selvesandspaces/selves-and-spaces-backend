@@ -6,7 +6,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from app.billing.service import FINAL, PAYABLE, _all, q
-from app.users.service import iter_users
+from app.users.service import cached_users
 
 ZERO = Decimal("0.00")
 OPEN_TASK = ("todo", "in_progress")
@@ -25,7 +25,7 @@ def pct(part: int, whole: int) -> float:
 
 def names(auth_admin) -> dict[str, str]:
     out: dict[str, str] = {}
-    for u in iter_users(auth_admin):
+    for u in cached_users(auth_admin):
         out[str(u.id)] = (u.user_metadata or {}).get("name") or u.email or str(u.id)
     return out
 

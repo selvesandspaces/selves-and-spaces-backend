@@ -2,6 +2,8 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 import logging
+import threading
+import time
 
 from supabase_auth.errors import AuthApiError
 from supabase_auth.types import User
@@ -52,10 +54,36 @@ def is_banned(user: User) -> bool:
 def list_users(admin, page: int, per_page: int, role: Role | None = None) -> list[User]:
     if role is None:
         return admin.list_users(page=page, per_page=per_page)
-    # Supabase can't filter by role, so filter everything and slice the page ourselves.
-    matching = [u for u in iter_users(admin) if role in effective_roles(u)]
+    # Supabase can't filter by role, so filter everything (from the short-lived user cache) and slice the page ourselves.
+    matching = [u for u in cached_users(admin) if role in effective_roles(u)]
     start = (page - 1) * per_page
     return matching[start : start + per_page]
+
+
+# Staff names, roles and bans live only in Supabase Auth, and many screens list them, so the full user list is reused
+# for a short while instead of being fetched (page by page) on every request. Anything that changes a user calls
+# invalidate_users(); other instances pick changes up within the TTL. 0 turns the cache off.
+USER_CACHE_SECONDS = 60
+_user_cache: dict = {"admin": None, "at": 0.0, "users": []}
+_user_cache_lock = threading.Lock()
+
+
+def cached_users(admin) -> list[User]:
+    if USER_CACHE_SECONDS <= 0:
+        return list(iter_users(admin))
+    with _user_cache_lock:
+        fresh = _user_cache["admin"] is admin and time.monotonic() - _user_cache["at"] < USER_CACHE_SECONDS
+        if fresh:
+            return list(_user_cache["users"])
+    users = list(iter_users(admin))
+    with _user_cache_lock:
+        _user_cache.update(admin=admin, at=time.monotonic(), users=users)
+    return list(users)
+
+
+def invalidate_users() -> None:
+    with _user_cache_lock:
+        _user_cache.update(admin=None, at=0.0, users=[])
 
 
 def iter_users(admin) -> Iterator[User]:

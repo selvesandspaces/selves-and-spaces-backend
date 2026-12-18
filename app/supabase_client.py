@@ -1,5 +1,6 @@
 import logging
 import time
+from contextvars import ContextVar
 from functools import lru_cache
 
 import httpx
@@ -14,6 +15,11 @@ RETRYABLE = (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError, htt
 BACKOFF = (0.2, 0.5)  # seconds before each retry (so up to 3 attempts)
 
 
+# Per-request tally of outbound Supabase calls ({"calls": n, "seconds": total}); the request middleware (app/main.py)
+# sets it, so a slow endpoint can be explained by "how many round trips, and how long".
+CALL_STATS: ContextVar[dict | None] = ContextVar("supabase_call_stats", default=None)
+
+
 class RetryingTransport(httpx.HTTPTransport):
     """Retries a request whose pooled keep-alive connection the server had already closed ("Server disconnected").
 
@@ -21,6 +27,16 @@ class RetryingTransport(httpx.HTTPTransport):
     """
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        stats = CALL_STATS.get()
+        started = time.perf_counter()
+        try:
+            return self._send_with_retries(request)
+        finally:
+            if stats is not None:
+                stats["calls"] += 1  # list/dict mutation from worker threads: += on a dict value is fine under the GIL for a tally
+                stats["seconds"] += time.perf_counter() - started
+
+    def _send_with_retries(self, request: httpx.Request) -> httpx.Response:
         for attempt, delay in enumerate((*BACKOFF, None)):
             try:
                 return super().handle_request(request)

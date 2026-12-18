@@ -85,6 +85,7 @@ class AppointmentCreate(BaseModel):
     end_at: AwareDatetime
     notes: _text(2000) | None = None
     case_id: UUID  # the client journey this booking belongs to; its stage and payment gate the booking
+    service_id: UUID | None = None  # the service being booked: when it has a duration, the booking may not be shorter
     # Managers/admin only: book outside the therapist's working hours.
     override_hours: bool = False
 

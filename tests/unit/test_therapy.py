@@ -344,3 +344,28 @@ def test_specialists_and_fellows_do_therapy_but_no_consultations(env):
     assert c.post("/consultations", json=consult).status_code == 201
     db.set_caller(MANAGER)
     assert c.get("/sessions").status_code == 403
+
+
+def test_sessions_of_a_case_are_worked_through_in_order(env):
+    c, db = env
+    case, other_case = str(uuid4()), str(uuid4())
+
+    def row(day, case_id=case):
+        r = {"id": str(uuid4()), "contact_id": CONTACT, "therapist_id": T1, "case_id": case_id, "status": "scheduled",
+             "start_at": f"2026-12-0{day}T10:00:00+05:30", "end_at": f"2026-12-0{day}T11:00:00+05:30", "appointment_id": None,
+             "created_at": "2026-11-01T00:00:00+05:30", "updated_at": "2026-11-01T00:00:00+05:30"}
+        db.t.setdefault("therapy_sessions", []).append(r)
+        return r["id"]
+
+    s1, s2, s3, elsewhere = row(1), row(2), row(3), row(1, other_case)
+    blocked = c.patch(f"/sessions/{s2}", json={"status": "in_progress"})
+    assert blocked.status_code == 409 and "complete session 1 first" in blocked.text
+    assert c.patch(f"/sessions/{s1}", json={"status": "in_progress"}).status_code == 200
+    assert c.patch(f"/sessions/{s2}", json={"status": "in_progress"}).status_code == 409  # session 1 is still open
+    assert c.patch(f"/sessions/{elsewhere}", json={"status": "in_progress"}).status_code == 200  # another case is independent
+    assert c.post(f"/sessions/{s1}/notes", json={"summary": "Done"}).status_code == 201
+    assert c.patch(f"/sessions/{s1}", json={"status": "completed"}).status_code == 200
+    assert c.patch(f"/sessions/{s2}", json={"status": "in_progress"}).status_code == 200
+    assert c.patch(f"/sessions/{s3}", json={"status": "in_progress"}).status_code == 409
+    assert c.patch(f"/sessions/{s2}", json={"status": "cancelled"}).status_code == 200  # a cancelled session no longer blocks
+    assert c.patch(f"/sessions/{s3}", json={"status": "in_progress"}).status_code == 200

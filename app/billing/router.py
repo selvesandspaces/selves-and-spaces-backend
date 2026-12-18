@@ -26,7 +26,7 @@ AnyStaff = Annotated[
 ]
 # Invoices and money: the admin and coordinators see all of them; a clinician only the invoices issued under them.
 Billing = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN, Role.COORDINATOR, *CLINICIAN_ROLES))]
-# Recording money received or waiving a fee: never the clinician whose invoice it is (no marking their own invoices paid).
+# Cancelling an issued invoice stays with ops.
 Ops = Annotated[CurrentUser, Depends(require_roles(Role.ADMIN, Role.COORDINATOR))]
 
 services_router = APIRouter(prefix="/services", tags=["services"])
@@ -313,13 +313,13 @@ def _settle(invoice_id: UUID, data: InvoiceSettle, current: CurrentUser, payment
 
 
 @invoices_router.post("/{invoice_id}/mark-paid")
-def mark_invoice_paid(invoice_id: UUID, current: Ops, data: InvoiceSettle | None = None) -> InvoiceOut:
+def mark_invoice_paid(invoice_id: UUID, current: Billing, data: InvoiceSettle | None = None) -> InvoiceOut:
     """Staff received the money (cash, UPI, bank transfer): pays the invoice in full and marks the linked case step paid."""
     return _settle(invoice_id, data or InvoiceSettle(), current, "paid")
 
 
 @invoices_router.post("/{invoice_id}/waive")
-def waive_invoice(invoice_id: UUID, current: Ops, data: InvoiceSettle | None = None) -> InvoiceOut:
+def waive_invoice(invoice_id: UUID, current: Billing, data: InvoiceSettle | None = None) -> InvoiceOut:
     """Waives the fee (no payment) and marks the linked case step waived."""
     return _settle(invoice_id, data or InvoiceSettle(), current, "waived")
 

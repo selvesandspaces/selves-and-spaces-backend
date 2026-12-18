@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from postgrest.exceptions import APIError as PostgrestError
 
 from app.auth.roles import CLINICIAN_VALUES, CONSULTANT_ROLES, Role
-from app.users.service import effective_roles, is_banned, iter_users
+from app.users.service import cached_users, effective_roles, is_banned
 
 
 class NotFoundError(Exception):
@@ -245,7 +245,7 @@ def list_therapists(db, auth_admin, for_step: str | None = None) -> list[dict]:
     allowed = allowed_roles(for_step)
     order = [Role.ADMIN.value, *CLINICIAN_VALUES]
     out = []
-    for u in iter_users(auth_admin):
+    for u in cached_users(auth_admin):
         roles = set(effective_roles(u))
         if allowed & roles and not is_banned(u):
             meta = u.user_metadata or {}

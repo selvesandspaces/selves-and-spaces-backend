@@ -113,8 +113,10 @@ TASKS = [("GET", "/tasks"), ("POST", "/tasks"), ("GET", f"/tasks/{ID}"), ("PATCH
 OPS_ONLY = [
     ("GET", "/leads"), ("POST", "/leads"), ("POST", f"/leads/{ID}/convert"), ("GET", "/assignments"), ("POST", "/assignments"),
     ("GET", "/therapists"), ("GET", "/dashboard/manager"), ("GET", "/staff/billers"),
-    ("POST", "/cases"), ("POST", f"/cases/{ID}/confirm-next"),
+    ("POST", f"/cases/{ID}/confirm-next"),
 ]
+# Opening a case is open to every staff role (clinicians only for their own clients), never to customers.
+OPEN_CASE = [("POST", "/cases")]
 
 
 def as_role(env, uid):
@@ -145,13 +147,18 @@ def test_customers_never_reach_tasks(env, method, path):
     assert as_role(env, CUSTOMER).request(method, path, json={}).status_code == 403
 
 
+@pytest.mark.parametrize("method,path", OPEN_CASE)
+def test_customers_never_open_cases(env, method, path):
+    assert as_role(env, CUSTOMER).request(method, path, json={}).status_code == 403
+
+
 @pytest.mark.parametrize("method,path", OPS_ONLY)
 @pytest.mark.parametrize("who", [T1, CUSTOMER], ids=["specialist", "customer"])
 def test_therapists_and_customers_never_reach_the_intake_pipeline(env, who, method, path):
     assert as_role(env, who).request(method, path, json={}).status_code == 403
 
 
-@pytest.mark.parametrize("method,path", ADMIN_ONLY + CLINICAL_AND_BILLING + OPS_ONLY + PRESCRIPTIONS + TASKS)
+@pytest.mark.parametrize("method,path", ADMIN_ONLY + CLINICAL_AND_BILLING + OPS_ONLY + OPEN_CASE + PRESCRIPTIONS + TASKS)
 def test_a_deactivated_admin_is_locked_out_immediately(env, method, path):
     env.admin.users[ADMIN].banned_until = "2999-01-01T00:00:00Z"   # token still valid, account is not
     assert as_role(env, ADMIN).request(method, path, json={}).status_code == 403

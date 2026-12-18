@@ -436,3 +436,25 @@ def test_blocked_time_has_no_length_limit(env):
     week = c.post("/availability/blocks", json={"start_at": at(9), "end_at": at(9, day=MON + timedelta(days=14)), "reason": "Leave"})
     assert week.status_code == 201
     assert c.post("/availability/blocks", json={"start_at": at(10), "end_at": at(9)}).status_code == 422  # still must end after it starts
+
+
+def test_a_booking_may_not_be_shorter_than_its_service(env):
+    c, db = env
+    svc = str(uuid4())
+    db.t["services"] = [{"id": svc, "name": "Consultation", "category": "consultation", "status": "active", "duration_minutes": 60}]
+    short = book(c, (10, 0), (10, 30), service_id=svc)
+    assert short.status_code == 422 and "at least 60 minutes" in short.text
+    assert book(c, (10, 0), (11, 0), service_id=svc).status_code == 201   # exactly the service length
+    assert book(c, (12, 0), (14, 30), service_id=svc).status_code == 201  # longer is fine
+    assert book(c, (15, 0), (15, 30)).status_code == 201                  # no service given: unchanged
+
+
+def test_the_service_must_exist_be_active_and_match_the_booking(env):
+    c, db = env
+    mismatch, inactive = str(uuid4()), str(uuid4())
+    db.t["services"] = [
+        {"id": mismatch, "name": "Therapy", "category": "therapy", "status": "active", "duration_minutes": 30},
+        {"id": inactive, "name": "Old", "category": "consultation", "status": "inactive", "duration_minutes": 30},
+    ]
+    for sid in (mismatch, inactive, str(uuid4())):
+        assert book(c, (10, 0), (11, 0), service_id=sid).status_code == 422

@@ -11,7 +11,7 @@ from app.crm.service import InvalidStaffError, NotFoundError, check_staff
 from app.staff import service
 from app.staff.schemas import StaffOut, StaffSelfUpdate, StaffUpdate
 from app.supabase_client import get_supabase
-from app.users.service import effective_roles, is_banned, iter_users
+from app.users.service import cached_users, effective_roles, is_banned
 
 logger = logging.getLogger("audit")
 
@@ -66,7 +66,7 @@ def list_billers(_: Ops) -> list[dict]:
     allowed = {r.value for r in CONSULTANT_ROLES}
     out = [
         {"id": u.id, "name": (u.user_metadata or {}).get("name") or u.email}
-        for u in iter_users(admin) if allowed & set(effective_roles(u)) and not is_banned(u)
+        for u in cached_users(admin) if allowed & set(effective_roles(u)) and not is_banned(u)
     ]
     return sorted(out, key=lambda b: (b["name"] or "").lower())
 

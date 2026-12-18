@@ -9,7 +9,7 @@ from app.main import app
 from tests.unit import pay_helpers
 from tests.unit.fake_supabase import FakeDB, install_case_flow, make_user, patch_supabase
 
-ADMIN, MANAGER, T1, T2, CUSTOMER = (str(uuid4()) for _ in range(5))
+ADMIN, MANAGER, T1, T2, CUSTOMER, SPEC = (str(uuid4()) for _ in range(6))
 LEAD = str(uuid4())
 WHEN = {"start_at": "2026-12-01T10:00:00+05:30", "end_at": "2026-12-01T11:00:00+05:30"}
 CONSULT = {"consultation_date": "2026-12-01T10:00:00+05:30"}
@@ -23,6 +23,7 @@ def env(monkeypatch):
         make_user(T1, "t1@x.com", ["consultant"]),
         make_user(T2, "t2@x.com", ["consultant"]),
         make_user(CUSTOMER, "c@x.com"),
+        make_user(SPEC, "spec@x.com", ["specialist"]),
     ]
     db = FakeDB(users, MANAGER)
     install_case_flow(db)
@@ -143,11 +144,50 @@ def test_returning_client_gets_a_second_case(env):
     assert c.post("/cases", json={"contact_id": str(uuid4()), "pathway": "therapy"}).status_code == 404
 
 
-def test_only_ops_staff_open_cases(env):
+def test_only_ops_staff_triage_a_lead(env):
     c, db = env
-    for uid in (T1, CUSTOMER):
+    for uid in (T1, SPEC, CUSTOMER):
         as_(db, uid)
         assert c.post("/cases", json={"lead_id": LEAD, "pathway": "consultation"}).status_code == 403
+
+
+def new_client(db, assigned_to=None):
+    contact = str(uuid4())
+    db.t["contacts"] = [{"id": contact, "full_name": "Meera"}]
+    if assigned_to:
+        assign(db, contact, assigned_to)
+    return contact
+
+
+def test_a_clinician_opens_a_case_for_their_own_client(env):
+    c, db = env
+    contact = new_client(db, assigned_to=SPEC)
+    as_(db, SPEC)
+    r = c.post("/cases", json={"contact_id": contact, "pathway": "therapy"})
+    assert r.status_code == 201, r.text
+    assert r.json()["therapist_id"] == SPEC and r.json()["contact_id"] == contact
+    assert [x["id"] for x in c.get("/cases").json()] == [r.json()["id"]]  # and it is theirs to see
+
+
+def test_a_consultant_may_open_any_pathway_but_a_specialist_only_therapy(env):
+    c, db = env
+    contact = new_client(db, assigned_to=T1)
+    assign(db, contact, SPEC)
+    as_(db, SPEC)
+    assert c.post("/cases", json={"contact_id": contact, "pathway": "consultation"}).status_code == 403
+    assert c.post("/cases", json={"contact_id": contact, "pathway": "assessment"}).status_code == 403
+    as_(db, T1)
+    r = c.post("/cases", json={"contact_id": contact, "pathway": "consultation"})
+    assert r.status_code == 201 and r.json()["therapist_id"] == T1
+
+
+def test_a_clinician_cannot_open_a_case_for_someone_elses_client_or_name_another_therapist(env):
+    c, db = env
+    contact = new_client(db, assigned_to=T1)
+    as_(db, SPEC)
+    assert c.post("/cases", json={"contact_id": contact, "pathway": "therapy"}).status_code == 404
+    assign(db, contact, SPEC)
+    assert c.post("/cases", json={"contact_id": contact, "pathway": "therapy", "therapist_id": T2}).status_code == 403
 
 
 def run_consultation(c, db, case, next_step="therapy", complete=True):

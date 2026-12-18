@@ -239,19 +239,24 @@ def display_status(inv: dict, today: date) -> str:
 
 
 def attach_names(db, invoices: list[dict]) -> list[dict]:
-    """Add contact_name / therapist_name. One query for all the contacts; therapists are looked up once each."""
+    """Add contact_name / therapist_name. One query for all the contacts; therapist names come from the staff directory."""
     contact_ids = sorted({i["contact_id"] for i in invoices})
     contacts: dict[str, str] = {}
     for n in range(0, len(contact_ids), 100):
         for c in db.table("contacts").select("id, full_name").in_("id", contact_ids[n : n + 100]).execute().data:
             contacts[c["id"]] = c["full_name"]
     therapists: dict[str, str | None] = {}
-    for tid in {i["therapist_id"] for i in invoices}:
+    wanted = {i["therapist_id"] for i in invoices}
+    if wanted:
+        from app.users.service import cached_users
+
         try:
-            user = db.auth.admin.get_user_by_id(tid).user
-            therapists[tid] = (user.user_metadata or {}).get("name") or user.email
+            directory = {str(u.id): u for u in cached_users(db.auth.admin)}
         except Exception:
-            therapists[tid] = None
+            directory = {}
+        for tid in wanted:
+            user = directory.get(tid)
+            therapists[tid] = ((user.user_metadata or {}).get("name") or user.email) if user else None
     return [{**i, "contact_name": contacts.get(i["contact_id"]), "therapist_name": therapists.get(i["therapist_id"])} for i in invoices]
 
 
@@ -360,14 +365,14 @@ def revenue_report(db, auth_admin, date_from: date, date_to: date, therapist_id:
     """Service (therapy) revenue and workload per therapist for an inclusive date range. E-commerce is not here.
     revenue_generated counts each finalized invoice once; collected_revenue only counts payments actually received."""
     from app.auth.roles import CLINICIAN_VALUES, Role
-    from app.users.service import effective_roles, is_banned, iter_users
+    from app.users.service import cached_users, effective_roles, is_banned
 
     start = datetime.combine(date_from, dtime.min, tzinfo=tz).astimezone(timezone.utc).isoformat()
     end = datetime.combine(date_to + timedelta(days=1), dtime.min, tzinfo=tz).astimezone(timezone.utc).isoformat()
     d0, d1 = date_from.isoformat(), date_to.isoformat()
 
     names: dict[str, str | None] = {}
-    for user in iter_users(auth_admin):
+    for user in cached_users(auth_admin):
         # The admin bills too (consultations, therapy, assessments), so counts as a row like any clinician.
         if {*CLINICIAN_VALUES, Role.ADMIN.value} & set(effective_roles(user)) and not is_banned(user):
             names[str(user.id)] = (user.user_metadata or {}).get("name") or user.email

@@ -10,11 +10,12 @@ from app.auth.deps import CurrentUser, require_roles
 from app.auth.roles import CLINICIAN_ROLES, CLINICIAN_VALUES, Role
 from app.billing.schemas import TherapistReport
 from app.billing.service import FINAL, PAYABLE, _all, q, revenue_report
+from app.concurrency import run_parallel
 from app.config import get_settings
 from app.reports import service as reports
 from app.scheduling import service as scheduling
 from app.supabase_client import get_supabase
-from app.users.service import effective_roles, is_banned, iter_users
+from app.users.service import cached_users, effective_roles, is_banned
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -76,25 +77,31 @@ def therapist_dashboard(current: Therapist) -> TherapistDashboard:
     now = datetime.now(timezone.utc)
     day_start = datetime.combine(datetime.now(tz).date(), time.min, tzinfo=tz)
 
-    assigned = db.table("therapist_assignments").select("contact_id").eq("therapist_id", me).eq("status", "active").execute().data
-    today = scheduling.list_appointments(db, day_start, day_start + timedelta(days=1), me, None, None, 100, 0)
-    today = [a for a in scheduling.attach_contact_names(db, today) if a["status"] in scheduling.ACTIVE]
-
-    sessions = _all(lambda: db.table("therapy_sessions").select("*").eq("therapist_id", me))
-    upcoming = sorted((s for s in sessions if s["status"] == "scheduled" and s["start_at"] >= now.isoformat()), key=lambda s: s["start_at"])[:10]
-    completed = [s for s in sessions if s["status"] == "completed"]
-    noted: set[str] = set()
-    ids = [s["id"] for s in completed]
-    for i in range(0, len(ids), 100):
-        noted |= {n["session_id"] for n in db.table("session_notes").select("session_id").in_("session_id", ids[i : i + 100]).execute().data}
-
-    invoices = _all(lambda: db.table("invoices").select("status, balance_due").eq("therapist_id", me))
-    unpaid = [i for i in invoices if i["status"] in PAYABLE]
-    cur = _current(db, therapist_id=me, day_start=day_start)
     consultant = Role.CONSULTANT in current.roles
-    extras = {}
-    if consultant:
-        extras["upcoming_consultations"] = sum(
+
+    def assigned_clients():
+        return db.table("therapist_assignments").select("contact_id").eq("therapist_id", me).eq("status", "active").execute().data
+
+    def todays():
+        rows = scheduling.list_appointments(db, day_start, day_start + timedelta(days=1), me, None, None, 100, 0)
+        return [a for a in scheduling.attach_contact_names(db, rows) if a["status"] in scheduling.ACTIVE]
+
+    def my_sessions():
+        sessions = _all(lambda: db.table("therapy_sessions").select("*").eq("therapist_id", me))
+        completed = [s for s in sessions if s["status"] == "completed"]
+        noted: set[str] = set()
+        ids = [s["id"] for s in completed]
+        for i in range(0, len(ids), 100):
+            noted |= {n["session_id"] for n in db.table("session_notes").select("session_id").in_("session_id", ids[i : i + 100]).execute().data}
+        return sessions, completed, noted
+
+    def my_invoices():
+        return _all(lambda: db.table("invoices").select("status, balance_due").eq("therapist_id", me))
+
+    def consultant_extras():
+        if not consultant:
+            return {}
+        upcoming_consultations = sum(
             1 for a in db.table("appointments").select("appointment_type, start_at, status").eq("therapist_id", me)
             .eq("appointment_type", "consultation").in_("status", list(scheduling.ACTIVE)).gte("start_at", day_start.isoformat()).execute().data)
         mine = _all(lambda: db.table("invoices").select("id, status").eq("therapist_id", me))
@@ -103,11 +110,19 @@ def therapist_dashboard(current: Therapist) -> TherapistDashboard:
         for n in range(0, len(ids), 100):
             billed |= {x["invoice_id"] for x in db.table("invoice_items").select("invoice_id").eq("category", "assessment")
                        .in_("invoice_id", ids[n : n + 100]).execute().data}
-        extras["assessments_to_bill"] = len(billed)
+        return {"upcoming_consultations": upcoming_consultations, "assessments_to_bill": len(billed)}
+
+    assigned, today, (sessions, completed, noted), invoices, cur, extras, completed_assessments = run_parallel(
+        assigned_clients, todays, my_sessions, my_invoices,
+        lambda: _current(db, therapist_id=me, day_start=day_start), consultant_extras,
+        lambda: _count(db.table("assessments").select("id", count="exact").eq("therapist_id", me).eq("status", "completed")),
+    )
+    upcoming = sorted((s for s in sessions if s["status"] == "scheduled" and s["start_at"] >= now.isoformat()), key=lambda s: s["start_at"])[:10]
+    unpaid = [i for i in invoices if i["status"] in PAYABLE]
     return TherapistDashboard(
         current_assessments=cur["current_assessments"], current_sessions=cur["current_sessions"],
         current_bookings=cur["current_bookings"],
-        completed_assessments=_count(db.table("assessments").select("id", count="exact").eq("therapist_id", me).eq("status", "completed")),
+        completed_assessments=completed_assessments,
         **extras,
         assigned_clients=len({a["contact_id"] for a in assigned}),
         todays_appointments=[{k: a[k] for k in ("id", "contact_id", "contact_name", "appointment_type", "start_at", "end_at", "status")} for a in today],
@@ -199,32 +214,47 @@ def admin_dashboard(_: Admin, date_from: date | None = None, date_to: date | Non
     end = datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc).isoformat()
     db = get_supabase()
 
-    staff = [(effective_roles(u), is_banned(u)) for u in iter_users(db.auth.admin)]
-    payments = _all(lambda: db.table("invoice_payments").select("amount").gte("paid_at", start).lt("paid_at", end))
-    outstanding = _all(lambda: db.table("invoices").select("balance_due").in_("status", list(PAYABLE)))
-    orders = _all(lambda: db.table("orders").select("total_amount").gte("paid_at", start).lt("paid_at", end))
-    report = revenue_report(db, db.auth.admin, date_from, date_to, None, tz)
+    (staff_users, payments, outstanding, orders, report, total_clients, active_clients, consultations, assessments, sessions,
+     invoices_issued, lead_k, invoice_k, task_k, by_month, cur) = run_parallel(
+        lambda: cached_users(db.auth.admin),
+        lambda: _all(lambda: db.table("invoice_payments").select("amount").gte("paid_at", start).lt("paid_at", end)),
+        lambda: _all(lambda: db.table("invoices").select("balance_due").in_("status", list(PAYABLE))),
+        lambda: _all(lambda: db.table("orders").select("total_amount").gte("paid_at", start).lt("paid_at", end)),
+        lambda: revenue_report(db, db.auth.admin, date_from, date_to, None, tz),
+        lambda: _count(db.table("contacts").select("id", count="exact")),
+        lambda: _count(db.table("contacts").select("id", count="exact").eq("status", "active")),
+        lambda: _counts(db, "consultations", "consultation_date", start, end),
+        lambda: _counts(db, "assessments", "assessment_date", start, end),
+        lambda: _counts(db, "therapy_sessions", "start_at", start, end),
+        lambda: _count(db.table("invoices").select("id", count="exact").in_("status", list(FINAL))
+                       .gte("invoice_date", date_from.isoformat()).lte("invoice_date", date_to.isoformat())),
+        lambda: reports.lead_kpis(db, start, end),
+        lambda: reports.invoice_kpis(db, date_from.isoformat(), date_to.isoformat(), today),
+        lambda: reports.task_kpis(db, today),
+        lambda: reports.revenue_by_month(db, today, tz),
+        lambda: _current(db, therapist_id=None, day_start=datetime.combine(today, time.min, tzinfo=tz)),
+    )
+    staff = [(effective_roles(u), is_banned(u)) for u in staff_users]
     return AdminDashboard(
         date_from=date_from, date_to=date_to,
-        total_clients=_count(db.table("contacts").select("id", count="exact")),
-        active_clients=_count(db.table("contacts").select("id", count="exact").eq("status", "active")),
+        total_clients=total_clients,
+        active_clients=active_clients,
         active_therapists=sum(1 for roles, banned in staff if set(CLINICIAN_VALUES) & set(roles) and not banned),
         operational_managers=sum(1 for roles, banned in staff if Role.COORDINATOR.value in roles and not banned),
         outstanding_invoice_balance=sum((q(i["balance_due"]) for i in outstanding), Decimal("0.00")),
-        consultations=_counts(db, "consultations", "consultation_date", start, end),
-        assessments=_counts(db, "assessments", "assessment_date", start, end),
-        sessions=_counts(db, "therapy_sessions", "start_at", start, end),
-        invoices_issued=_count(db.table("invoices").select("id", count="exact").in_("status", list(FINAL))
-                               .gte("invoice_date", date_from.isoformat()).lte("invoice_date", date_to.isoformat())),
+        consultations=consultations,
+        assessments=assessments,
+        sessions=sessions,
+        invoices_issued=invoices_issued,
         collected_service_revenue=sum((q(p["amount"]) for p in payments), Decimal("0.00")),
         ecommerce_orders=len(orders),
         ecommerce_revenue=sum((q(o["total_amount"]) for o in orders), Decimal("0.00")),
         therapists=[TherapistReport(**t) for t in report["therapists"]],
-        **reports.lead_kpis(db, start, end),
-        **reports.invoice_kpis(db, date_from.isoformat(), date_to.isoformat(), today),
-        **reports.task_kpis(db, today),
-        revenue_by_month=reports.revenue_by_month(db, today, tz),
-        **{k: v for k, v in _current(db, therapist_id=None, day_start=datetime.combine(today, time.min, tzinfo=tz)).items() if k != "bookings_by_type"},
+        **lead_k,
+        **invoice_k,
+        **task_k,
+        revenue_by_month=by_month,
+        **{k: v for k, v in cur.items() if k != "bookings_by_type"},
     )
 
 
@@ -269,40 +299,49 @@ def manager_dashboard(_: Ops) -> ManagerDashboard:
     def leads(*statuses):
         return _count(db.table("leads").select("id", count="exact").in_("qualification_status", list(statuses)))
 
-    active_contacts = {c["id"] for c in _all(lambda: db.table("contacts").select("id").eq("status", "active"))}
-    assigned = {a["contact_id"] for a in _all(lambda: db.table("therapist_assignments").select("contact_id").eq("status", "active"))}
-    consultations = (
-        db.table("appointments").select("*").eq("appointment_type", "consultation").in_("status", list(scheduling.ACTIVE))
-        .gte("start_at", now.isoformat()).order("start_at").limit(10).execute().data
-    )
-    today = scheduling.list_appointments(db, day_start, day_start + timedelta(days=1), None, None, None, 200, 0)
-    fields = ("id", "contact_id", "contact_name", "therapist_id", "appointment_type", "start_at", "end_at", "status")
-
-    availability = []
-    for u in iter_users(db.auth.admin):
-        if not set(CLINICIAN_VALUES) & set(effective_roles(u)) or is_banned(u):
-            continue
-        slots = scheduling.free_slots(db, u.id, day_start.date(), day_start.date() + timedelta(days=13), 60, 60, tz)
-        availability.append(TherapistAvailabilitySummary(
-            therapist_id=u.id, name=(u.user_metadata or {}).get("name") or u.email,
-            has_working_hours=bool(scheduling.list_availability(db, u.id)), next_free_slot=slots[0]["start_at"] if slots else None,
-        ))
-    cur = _current(db, therapist_id=None, day_start=day_start)
-
     def case_count(stage: str) -> int:
         return _count(db.table("cases").select("id", count="exact").eq("stage", stage))
 
-    unpaid = _all(lambda: db.table("invoices").select("balance_due").in_("status", list(PAYABLE)))
+    fields = ("id", "contact_id", "contact_name", "therapist_id", "appointment_type", "start_at", "end_at", "status")
+    clinicians = [u for u in cached_users(db.auth.admin) if set(CLINICIAN_VALUES) & set(effective_roles(u)) and not is_banned(u)]
+    last_day = day_start.date() + timedelta(days=13)
+
+    def availability_of(u):
+        slots = scheduling.free_slots(db, u.id, day_start.date(), last_day, 60, 60, tz)
+        return TherapistAvailabilitySummary(
+            therapist_id=u.id, name=(u.user_metadata or {}).get("name") or u.email,
+            has_working_hours=bool(scheduling.list_availability(db, u.id)), next_free_slot=slots[0]["start_at"] if slots else None,
+        )
+
+    # One flat batch (no nesting): the dashboard's own queries and one availability lookup per clinician run together.
+    results = run_parallel(
+        lambda: {c["id"] for c in _all(lambda: db.table("contacts").select("id").eq("status", "active"))},
+        lambda: {a["contact_id"] for a in _all(lambda: db.table("therapist_assignments").select("contact_id").eq("status", "active"))},
+        lambda: (db.table("appointments").select("*").eq("appointment_type", "consultation").in_("status", list(scheduling.ACTIVE))
+                 .gte("start_at", now.isoformat()).order("start_at").limit(10).execute().data),
+        lambda: scheduling.list_appointments(db, day_start, day_start + timedelta(days=1), None, None, None, 200, 0),
+        lambda: _current(db, therapist_id=None, day_start=day_start),
+        lambda: _all(lambda: db.table("invoices").select("balance_due").in_("status", list(PAYABLE))),
+        lambda: _count(db.table("cases").select("id", count="exact").neq("stage", "closed")),
+        lambda: case_count("awaiting_confirmation"),
+        lambda: case_count("assessment_done"),
+        lambda: leads("new"), lambda: leads("contacted", "in_qualification"), lambda: leads("qualified"), lambda: leads("converted"),
+        lambda: _count(db.table("leads").select("id", count="exact").eq("qualification_status", "converted")
+                       .gte("updated_at", (now - timedelta(days=30)).isoformat())),
+        *[(lambda u=u: availability_of(u)) for u in clinicians],
+    )
+    (active_contacts, assigned, consultations, today, cur, unpaid, open_cases, awaiting_confirmation, assessment_done,
+     new_leads, awaiting_qualification, qualified_leads, converted_contacts, converted_30) = results[:14]
+    availability = list(results[14:])
     return ManagerDashboard(
-        open_cases=_count(db.table("cases").select("id", count="exact").neq("stage", "closed")),
-        awaiting_confirmation=case_count("awaiting_confirmation"),
-        assessments_awaiting_next_step=case_count("assessment_done"),
+        open_cases=open_cases,
+        awaiting_confirmation=awaiting_confirmation,
+        assessments_awaiting_next_step=assessment_done,
         current_bookings=cur["current_bookings"], bookings_by_type=cur["bookings_by_type"],
         unpaid_invoices=len(unpaid), unpaid_balance=sum((q(i["balance_due"]) for i in unpaid), Decimal("0.00")),
-        new_leads=leads("new"), awaiting_qualification=leads("contacted", "in_qualification"), qualified_leads=leads("qualified"),
-        converted_contacts=leads("converted"),
-        converted_last_30_days=_count(db.table("leads").select("id", count="exact").eq("qualification_status", "converted")
-                                      .gte("updated_at", (now - timedelta(days=30)).isoformat())),
+        new_leads=new_leads, awaiting_qualification=awaiting_qualification, qualified_leads=qualified_leads,
+        converted_contacts=converted_contacts,
+        converted_last_30_days=converted_30,
         unassigned_clients=len(active_contacts - assigned),
         upcoming_consultations=[{k: a.get(k) for k in fields} for a in scheduling.attach_contact_names(db, consultations)],
         todays_appointments=[{k: a.get(k) for k in fields} for a in scheduling.attach_contact_names(db, today) if a["status"] in scheduling.ACTIVE],
