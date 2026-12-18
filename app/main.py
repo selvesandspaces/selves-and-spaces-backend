@@ -1,6 +1,7 @@
 import logging
 from typing import Annotated
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -78,6 +79,13 @@ def supabase_auth_error(_: Request, exc: AuthApiError) -> JSONResponse:
         return JSONResponse({"detail": "Not found"}, status_code=404)
     logger.error("Supabase auth error: status=%s code=%s", exc.status, exc.code)
     return JSONResponse({"detail": "Upstream authentication service error"}, status_code=502)
+
+
+@app.exception_handler(httpx.TransportError)
+def upstream_unreachable(_: Request, exc: httpx.TransportError) -> JSONResponse:
+    # The database / auth service dropped the connection even after retries: tell the client to try again.
+    logger.error("Upstream connection error: %s", type(exc).__name__)
+    return JSONResponse({"detail": "Upstream service unavailable, retry"}, status_code=503)
 
 
 @app.exception_handler(PostgrestError)
